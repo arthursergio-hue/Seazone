@@ -23,41 +23,32 @@ export function useProjects() {
     fetchProjects()
   }, [fetchProjects])
 
-  const createProject = async (name: string, description?: string) => {
+  const createProject = async (proj: Partial<Project>) => {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return null
-
     const { data, error } = await supabase
       .from('projects')
-      .insert({ name, description: description || null, user_id: user.id })
+      .insert({ ...proj, user_id: user.id })
       .select()
       .single()
-
-    if (!error && data) {
-      setProjects((prev) => [data, ...prev])
-    }
+    if (!error && data) setProjects((prev) => [data, ...prev])
     return data
   }
 
-  const updateProject = async (id: string, updates: Partial<Pick<Project, 'name' | 'description' | 'cover_url'>>) => {
+  const updateProject = async (id: string, updates: Partial<Project>) => {
     const { data, error } = await supabase
       .from('projects')
       .update({ ...updates, updated_at: new Date().toISOString() })
       .eq('id', id)
       .select()
       .single()
-
-    if (!error && data) {
-      setProjects((prev) => prev.map((p) => (p.id === id ? data : p)))
-    }
+    if (!error && data) setProjects((prev) => prev.map((p) => (p.id === id ? data : p)))
     return data
   }
 
   const deleteProject = async (id: string) => {
     const { error } = await supabase.from('projects').delete().eq('id', id)
-    if (!error) {
-      setProjects((prev) => prev.filter((p) => p.id !== id))
-    }
+    if (!error) setProjects((prev) => prev.filter((p) => p.id !== id))
     return !error
   }
 

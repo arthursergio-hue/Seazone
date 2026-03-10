@@ -1,77 +1,78 @@
 'use client'
 
-import type { Project } from '@/lib/types'
+import type { Project, Unit, UnitStatus } from '@/lib/types'
+import { STATUS_COLORS } from '@/lib/types'
 import Link from 'next/link'
 
-interface ProjectCardProps {
+interface Props {
   project: Project
-  isAdmin: boolean
-  onDelete?: (id: string) => void
-  onEdit?: (project: Project) => void
+  units: Unit[]
 }
 
-export default function ProjectCard({ project, isAdmin, onDelete, onEdit }: ProjectCardProps) {
+export default function ProjectCard({ project, units }: Props) {
+  const countByStatus = (s: UnitStatus) => units.filter((u) => u.status === s).length
+  const availCount = countByStatus('avail')
+  const reservCount = countByStatus('reserv')
+  const soldCount = countByStatus('sold')
+
+  const coverUrl = project.img || project.cover_url
+
   return (
-    <div className="group relative bg-ink2 rounded-xl overflow-hidden border border-ink3 hover:border-ocean transition-all duration-300 hover:shadow-lg hover:shadow-ocean/10">
-      <Link href={`/dashboard/${project.id}`} className="block">
-        {/* Cover Image */}
-        <div className="aspect-[16/10] bg-ink3 relative overflow-hidden">
-          {project.cover_url ? (
-            <img
-              src={project.cover_url}
-              alt={project.name}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center">
-              <svg className="w-16 h-16 text-ink3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
-            </div>
-          )}
-          {/* Gradient overlay */}
-          <div className="absolute inset-0 bg-gradient-to-t from-ink/80 to-transparent" />
-        </div>
+    <Link href={`/project/${project.id}`} className="card group transition-all hover:shadow-lg">
+      {/* Image */}
+      <div className="relative aspect-video overflow-hidden" style={{ background: 'var(--bg3)' }}>
+        {coverUrl ? (
+          <img src={coverUrl} alt={project.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center" style={{ color: 'var(--text3)' }}>
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <path d="m21 15-5-5L5 21" />
+            </svg>
+          </div>
+        )}
+        {project.status && (
+          <span className="absolute top-3 right-3 badge text-[10px] font-bold" style={{ background: 'var(--ocean)', color: 'white' }}>
+            {project.status.toUpperCase()}
+          </span>
+        )}
+      </div>
 
-        {/* Info */}
-        <div className="p-4">
-          <h3 className="font-display text-xl font-semibold text-sand group-hover:text-wave transition-colors">
-            {project.name}
-          </h3>
-          {project.description && (
-            <p className="text-sand/50 text-sm mt-1 line-clamp-2 font-body">
-              {project.description}
-            </p>
-          )}
-          <p className="text-sand/30 text-xs mt-2 font-body">
-            {new Date(project.created_at).toLocaleDateString('pt-BR')}
+      {/* Info */}
+      <div className="p-4">
+        <h3 className="font-bold text-lg mb-1" style={{ color: 'var(--text)' }}>{project.name}</h3>
+        {project.loc && (
+          <p className="text-sm mb-3 flex items-center gap-1" style={{ color: 'var(--text2)' }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+              <circle cx="12" cy="10" r="3" />
+            </svg>
+            {project.loc}
           </p>
-        </div>
-      </Link>
+        )}
 
-      {/* Admin actions */}
-      {isAdmin && (
-        <div className="absolute top-3 right-3 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-          <button
-            onClick={(e) => { e.preventDefault(); onEdit?.(project) }}
-            className="bg-ink/80 backdrop-blur-sm p-2 rounded-lg hover:bg-ocean transition-colors"
-            title="Editar"
-          >
-            <svg className="w-4 h-4 text-sand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-            </svg>
-          </button>
-          <button
-            onClick={(e) => { e.preventDefault(); onDelete?.(project.id) }}
-            className="bg-ink/80 backdrop-blur-sm p-2 rounded-lg hover:bg-coral transition-colors"
-            title="Excluir"
-          >
-            <svg className="w-4 h-4 text-sand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
-          </button>
-        </div>
-      )}
-    </div>
+        {/* Status tags */}
+        {units.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {availCount > 0 && (
+              <span className="badge text-[10px]" style={{ background: `${STATUS_COLORS.avail}20`, color: STATUS_COLORS.avail }}>
+                {availCount} DISPONÍVEIS
+              </span>
+            )}
+            {reservCount > 0 && (
+              <span className="badge text-[10px]" style={{ background: `${STATUS_COLORS.reserv}20`, color: STATUS_COLORS.reserv }}>
+                {reservCount} RESERVADOS
+              </span>
+            )}
+            {soldCount > 0 && (
+              <span className="badge text-[10px]" style={{ background: `${STATUS_COLORS.sold}20`, color: STATUS_COLORS.sold }}>
+                {soldCount} VENDIDOS
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </Link>
   )
 }

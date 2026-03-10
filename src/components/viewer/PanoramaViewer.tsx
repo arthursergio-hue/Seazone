@@ -1,358 +1,358 @@
 'use client'
 
 import { useRef, useEffect, useState, useCallback } from 'react'
-import type { Hotspot } from '@/lib/types'
+import * as THREE from 'three'
+import type { Hotspot, NavPin, Unit } from '@/lib/types'
 import { STATUS_COLORS } from '@/lib/types'
-import { clamp } from '@/lib/utils'
 
 interface PanoramaViewerProps {
   imageUrl: string
   hotspots: Hotspot[]
+  navpins: NavPin[]
+  units: Unit[]
   isAdmin?: boolean
   onHotspotClick?: (hotspot: Hotspot) => void
-  onAddHotspot?: (x: number, y: number) => void
-  onMoveHotspot?: (id: string, x: number, y: number) => void
+  onNavPinClick?: (navpin: NavPin) => void
+  onAddHotspot?: (pitch: number, yaw: number) => void
+  onMoveHotspot?: (id: string, pitch: number, yaw: number) => void
   selectedHotspotId?: string | null
   addMode?: boolean
+}
+
+function projectPinToScreen(
+  pitch: number,
+  yaw: number,
+  camera: THREE.PerspectiveCamera,
+  width: number,
+  height: number
+): { x: number; y: number; visible: boolean } {
+  const phi = THREE.MathUtils.degToRad(90 - pitch)
+  const theta = THREE.MathUtils.degToRad(yaw)
+  const vector = new THREE.Vector3(
+    500 * Math.sin(phi) * Math.cos(theta),
+    500 * Math.cos(phi),
+    500 * Math.sin(phi) * Math.sin(theta)
+  )
+  vector.project(camera)
+  const x = (vector.x + 1) / 2 * width
+  const y = -(vector.y - 1) / 2 * height
+  const visible = vector.z < 1
+  return { x, y, visible }
+}
+
+function screenToSpherePitchYaw(
+  clientX: number,
+  clientY: number,
+  camera: THREE.PerspectiveCamera,
+  rect: DOMRect
+): { pitch: number; yaw: number } | null {
+  const mouse = new THREE.Vector2(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  )
+  const raycaster = new THREE.Raycaster()
+  raycaster.setFromCamera(mouse, camera)
+  const sphere = new THREE.Mesh(
+    new THREE.SphereGeometry(499, 60, 40),
+    new THREE.MeshBasicMaterial()
+  )
+  const hits = raycaster.intersectObject(sphere)
+  if (!hits.length) return null
+  const p = hits[0].point
+  const yaw = THREE.MathUtils.radToDeg(Math.atan2(p.z, p.x))
+  const pitch = THREE.MathUtils.radToDeg(Math.asin(p.y / 499))
+  return { pitch, yaw }
+}
+
+const NAV_ICON_MAP: Record<string, string> = {
+  'arrow-up': '↑', 'arrow-down': '↓', 'arrow-left': '←', 'arrow-right': '→',
+  eye: '👁', floor: '🏢', door: '🚪', '360': '🔄',
 }
 
 export default function PanoramaViewer({
   imageUrl,
   hotspots,
+  navpins,
+  units,
   isAdmin = false,
   onHotspotClick,
+  onNavPinClick,
   onAddHotspot,
   onMoveHotspot,
   selectedHotspotId,
   addMode = false,
 }: PanoramaViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  const imageRef = useRef<HTMLImageElement | null>(null)
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
+  const sceneRef = useRef<THREE.Scene | null>(null)
+  const sphereRef = useRef<THREE.Mesh | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [pinPositions, setPinPositions] = useState<Record<string, { x: number; y: number; visible: boolean }>>({})
 
-  // Panorama orbital state
-  const [lon, setLon] = useState(0)
-  const [lat, setLat] = useState(0)
-  const [fov, setFov] = useState(75)
-  const isDraggingPano = useRef(false)
-  const dragStart = useRef({ x: 0, y: 0, lon: 0, lat: 0 })
-
-  // Hotspot drag state
+  // Camera controls
+  const isPointerDown = useRef(false)
+  const pointerStart = useRef({ x: 0, y: 0 })
+  const lon = useRef(0)
+  const lat = useRef(0)
+  const lonStart = useRef(0)
+  const latStart = useRef(0)
+  const fov = useRef(75)
   const isDraggingHotspot = useRef(false)
-  const draggingHotspotId = useRef<string | null>(null)
-  const hotspotDragStart = useRef({ mouseX: 0, mouseY: 0, hx: 0, hy: 0 })
+  const draggingId = useRef<string | null>(null)
 
-  // Tooltip
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null)
 
-  // Load image
-  useEffect(() => {
-    const img = new Image()
-    img.crossOrigin = 'anonymous'
-    img.onload = () => {
-      imageRef.current = img
-      setLoaded(true)
+  // Get live status from unit
+  const getLiveStatus = useCallback((h: Hotspot) => {
+    if (h.unit_id) {
+      const unit = units.find((u) => u.id === h.unit_id)
+      if (unit) return unit.status
     }
-    img.src = imageUrl
-  }, [imageUrl])
+    return h.status || 'avail'
+  }, [units])
 
-  // Render panorama as equirectangular projection
-  const render = useCallback(() => {
-    const canvas = canvasRef.current
-    const img = imageRef.current
-    if (!canvas || !img) return
-
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-
+  // Initialize Three.js
+  useEffect(() => {
     const container = containerRef.current
     if (!container) return
 
-    canvas.width = container.clientWidth
-    canvas.height = container.clientHeight
+    const scene = new THREE.Scene()
+    const camera = new THREE.PerspectiveCamera(75, container.clientWidth / container.clientHeight, 0.1, 1000)
+    const renderer = new THREE.WebGLRenderer({ antialias: true })
+    renderer.setSize(container.clientWidth, container.clientHeight)
+    renderer.setPixelRatio(window.devicePixelRatio)
+    container.appendChild(renderer.domElement)
 
-    // Simple equirectangular pan: map lon to source x offset
-    const imgW = img.naturalWidth
-    const imgH = img.naturalHeight
+    const geometry = new THREE.SphereGeometry(500, 72, 40)
+    geometry.scale(-1, 1, 1) // BackSide equivalent
+    const material = new THREE.MeshBasicMaterial()
+    const sphere = new THREE.Mesh(geometry, material)
+    scene.add(sphere)
 
-    // FOV determines how much of the image we see
-    const fovFraction = fov / 360
-    const viewW = imgW * fovFraction
-    const fovFractionV = (fov / 360) * (canvas.height / canvas.width)
-    const viewH = imgH * fovFractionV
+    sceneRef.current = scene
+    cameraRef.current = camera
+    rendererRef.current = renderer
+    sphereRef.current = sphere
 
-    // lon maps to horizontal offset, lat maps to vertical offset
-    const srcX = ((lon % 360 + 360) % 360 / 360) * imgW - viewW / 2
-    const srcY = (0.5 - lat / 180) * imgH - viewH / 2
+    // Load texture
+    const loader = new THREE.TextureLoader()
+    loader.load(imageUrl, (texture) => {
+      texture.colorSpace = THREE.SRGBColorSpace
+      material.map = texture
+      material.needsUpdate = true
+      setLoaded(true)
+    })
 
-    // Clear
-    ctx.fillStyle = '#0B1926'
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    // Animation loop
+    let animId: number
+    const animate = () => {
+      animId = requestAnimationFrame(animate)
 
-    // Draw potentially wrapping panorama
-    const drawSlice = (sx: number, sw: number, dx: number, dw: number) => {
-      const sy = clamp(srcY, 0, imgH - 1)
-      const sh = clamp(viewH, 1, imgH - sy)
-      const dyRatio = (sy - srcY) / viewH
-      const dhRatio = sh / viewH
+      // Update camera rotation from lon/lat
+      const phi = THREE.MathUtils.degToRad(90 - lat.current)
+      const theta = THREE.MathUtils.degToRad(lon.current)
+      camera.lookAt(
+        500 * Math.sin(phi) * Math.cos(theta),
+        500 * Math.cos(phi),
+        500 * Math.sin(phi) * Math.sin(theta)
+      )
+      camera.fov = fov.current
+      camera.updateProjectionMatrix()
 
-      if (sw > 0 && sh > 0) {
-        ctx.drawImage(
-          img,
-          clamp(sx, 0, imgW - 1), sy,
-          Math.min(sw, imgW - clamp(sx, 0, imgW - 1)), sh,
-          dx, dyRatio * canvas.height,
-          dw, dhRatio * canvas.height
-        )
+      renderer.render(scene, camera)
+
+      // Update pin positions
+      const allPins: { id: string; pitch: number; yaw: number }[] = [
+        ...hotspots.map((h) => ({ id: h.id, pitch: h.pitch, yaw: h.yaw })),
+        ...navpins.map((n) => ({ id: `nav-${n.id}`, pitch: n.pitch, yaw: n.yaw })),
+      ]
+      const newPositions: Record<string, { x: number; y: number; visible: boolean }> = {}
+      for (const pin of allPins) {
+        newPositions[pin.id] = projectPinToScreen(pin.pitch, pin.yaw, camera, container.clientWidth, container.clientHeight)
+      }
+      setPinPositions(newPositions)
+    }
+    animate()
+
+    // Resize handler
+    const handleResize = () => {
+      camera.aspect = container.clientWidth / container.clientHeight
+      camera.updateProjectionMatrix()
+      renderer.setSize(container.clientWidth, container.clientHeight)
+    }
+    const obs = new ResizeObserver(handleResize)
+    obs.observe(container)
+
+    return () => {
+      cancelAnimationFrame(animId)
+      obs.disconnect()
+      renderer.dispose()
+      geometry.dispose()
+      material.dispose()
+      if (container.contains(renderer.domElement)) {
+        container.removeChild(renderer.domElement)
       }
     }
+  }, [imageUrl]) // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Handle horizontal wrapping
-    if (srcX < 0) {
-      // Wraps left
-      const wrapW = -srcX
-      const wrapDW = (wrapW / viewW) * canvas.width
-      drawSlice(imgW + srcX, wrapW, 0, wrapDW)
-      drawSlice(0, viewW - wrapW, wrapDW, canvas.width - wrapDW)
-    } else if (srcX + viewW > imgW) {
-      // Wraps right
-      const mainW = imgW - srcX
-      const mainDW = (mainW / viewW) * canvas.width
-      drawSlice(srcX, mainW, 0, mainDW)
-      drawSlice(0, viewW - mainW, mainDW, canvas.width - mainDW)
-    } else {
-      drawSlice(srcX, viewW, 0, canvas.width)
-    }
-  }, [lon, lat, fov])
-
-  useEffect(() => {
-    if (loaded) {
-      render()
-    }
-  }, [loaded, render])
-
-  // Resize observer
-  useEffect(() => {
-    const container = containerRef.current
-    if (!container) return
-
-    const obs = new ResizeObserver(() => render())
-    obs.observe(container)
-    return () => obs.disconnect()
-  }, [render])
-
-  // Convert screen coords to panorama degrees
-  const screenToLonLat = useCallback((clientX: number, clientY: number) => {
-    const container = containerRef.current
-    if (!container) return { pLon: 0, pLat: 0 }
-
-    const rect = container.getBoundingClientRect()
-    const nx = (clientX - rect.left) / rect.width   // 0..1
-    const ny = (clientY - rect.top) / rect.height    // 0..1
-
-    const fovFraction = fov / 360
-    const pLon = lon + (nx - 0.5) * fovFraction * 360
-    const fovFractionV = (fov / 360) * (rect.height / rect.width)
-    const pLat = lat - (ny - 0.5) * fovFractionV * 180
-
-    return { pLon: ((pLon % 360) + 360) % 360, pLat: clamp(pLat, -85, 85) }
-  }, [lon, lat, fov])
-
-  // Convert panorama degrees back to screen position (0..100%)
-  const lonLatToScreen = useCallback((hLon: number, hLat: number) => {
-    const container = containerRef.current
-    if (!container) return { sx: -100, sy: -100 }
-
-    const fovFraction = fov / 360
-    const fovFractionV = (fov / 360) * (container.clientHeight / container.clientWidth)
-
-    // Horizontal
-    let dLon = hLon - lon
-    if (dLon > 180) dLon -= 360
-    if (dLon < -180) dLon += 360
-    const nx = 0.5 + dLon / (fovFraction * 360)
-
-    // Vertical
-    const dLat = hLat - lat
-    const ny = 0.5 - dLat / (fovFractionV * 180)
-
-    return { sx: nx * 100, sy: ny * 100 }
-  }, [lon, lat, fov])
-
-  // Panorama drag handlers
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (isDraggingHotspot.current) return
-
-    // Check if click is on a hotspot
-    const target = e.target as HTMLElement
-    if (target.closest('[data-hotspot]')) return
-
-    isDraggingPano.current = true
-    dragStart.current = { x: e.clientX, y: e.clientY, lon, lat }
+  // Mouse handlers
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest('[data-hotspot]') || (e.target as HTMLElement).closest('[data-navpin]')) return
+    isPointerDown.current = true
+    pointerStart.current = { x: e.clientX, y: e.clientY }
+    lonStart.current = lon.current
+    latStart.current = lat.current
   }
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    const container = containerRef.current
-    if (!container) return
-
-    if (isDraggingPano.current) {
-      const dx = e.clientX - dragStart.current.x
-      const dy = e.clientY - dragStart.current.y
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (isDraggingHotspot.current && draggingId.current && onMoveHotspot) {
+      const container = containerRef.current
+      const camera = cameraRef.current
+      if (!container || !camera) return
       const rect = container.getBoundingClientRect()
-
-      const fovFraction = fov / 360
-      const newLon = dragStart.current.lon - (dx / rect.width) * fovFraction * 360
-      const fovFractionV = (fov / 360) * (rect.height / rect.width)
-      const newLat = dragStart.current.lat + (dy / rect.height) * fovFractionV * 180
-
-      setLon(((newLon % 360) + 360) % 360)
-      setLat(clamp(newLat, -85, 85))
-    }
-
-    if (isDraggingHotspot.current && draggingHotspotId.current && onMoveHotspot) {
-      const { pLon, pLat } = screenToLonLat(e.clientX, e.clientY)
-      onMoveHotspot(draggingHotspotId.current, pLon, pLat)
-    }
-  }
-
-  const handleMouseUp = (e: React.MouseEvent) => {
-    if (isDraggingHotspot.current) {
-      isDraggingHotspot.current = false
-      draggingHotspotId.current = null
+      const result = screenToSpherePitchYaw(e.clientX, e.clientY, camera, rect)
+      if (result) onMoveHotspot(draggingId.current, result.pitch, result.yaw)
       return
     }
 
-    if (isDraggingPano.current) {
-      const dx = Math.abs(e.clientX - dragStart.current.x)
-      const dy = Math.abs(e.clientY - dragStart.current.y)
+    if (!isPointerDown.current) return
+    const dx = e.clientX - pointerStart.current.x
+    const dy = e.clientY - pointerStart.current.y
+    lon.current = lonStart.current - dx * 0.2
+    lat.current = Math.max(-85, Math.min(85, latStart.current + dy * 0.2))
+  }
 
-      // If barely moved, it's a click — add hotspot
+  const handlePointerUp = (e: React.PointerEvent) => {
+    if (isDraggingHotspot.current) {
+      isDraggingHotspot.current = false
+      draggingId.current = null
+      return
+    }
+
+    if (isPointerDown.current) {
+      const dx = Math.abs(e.clientX - pointerStart.current.x)
+      const dy = Math.abs(e.clientY - pointerStart.current.y)
+      // Click (not drag) — add hotspot
       if (dx < 3 && dy < 3 && addMode && isAdmin && onAddHotspot) {
-        const { pLon, pLat } = screenToLonLat(e.clientX, e.clientY)
-        onAddHotspot(pLon, pLat)
+        const container = containerRef.current
+        const camera = cameraRef.current
+        if (container && camera) {
+          const rect = container.getBoundingClientRect()
+          const result = screenToSpherePitchYaw(e.clientX, e.clientY, camera, rect)
+          if (result) onAddHotspot(result.pitch, result.yaw)
+        }
       }
-
-      isDraggingPano.current = false
+      isPointerDown.current = false
     }
   }
 
-  // Zoom with scroll
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault()
-    setFov((prev) => clamp(prev + (e.deltaY > 0 ? 3 : -3), 20, 120))
+    fov.current = Math.max(40, Math.min(120, fov.current + (e.deltaY > 0 ? 3 : -3)))
   }
 
-  // Hotspot drag start
   const handleHotspotMouseDown = (e: React.MouseEvent, hotspot: Hotspot) => {
     if (!isAdmin) return
     e.stopPropagation()
     isDraggingHotspot.current = true
-    draggingHotspotId.current = hotspot.id
-    hotspotDragStart.current = {
-      mouseX: e.clientX,
-      mouseY: e.clientY,
-      hx: hotspot.x,
-      hy: hotspot.y,
-    }
+    draggingId.current = hotspot.id
   }
 
   return (
     <div
       ref={containerRef}
-      className="panorama-container relative w-full h-full bg-ink"
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
+      className="panorama-container relative w-full h-full"
+      style={{ background: 'var(--bg)', cursor: addMode ? 'crosshair' : 'grab' }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
       onWheel={handleWheel}
-      style={{ cursor: addMode ? 'crosshair' : isDraggingPano.current ? 'grabbing' : 'grab' }}
     >
-      <canvas ref={canvasRef} className="w-full h-full" />
-
-      {/* Hotspot pins overlay */}
+      {/* Hotspot pins */}
       {hotspots.map((h) => {
-        const { sx, sy } = lonLatToScreen(h.x, h.y)
-        // Only show if in view
-        if (sx < -10 || sx > 110 || sy < -10 || sy > 110) return null
-
+        const pos = pinPositions[h.id]
+        if (!pos || !pos.visible) return null
         const isSelected = selectedHotspotId === h.id
-        const size = h.size || 12
-        const color = STATUS_COLORS[h.status] || STATUS_COLORS.avail
+        const status = getLiveStatus(h)
+        const color = STATUS_COLORS[status] || STATUS_COLORS.avail
+        const size = h.size || 26
 
         return (
           <div
             key={h.id}
             data-hotspot
             className="absolute z-10"
-            style={{
-              left: `${sx}%`,
-              top: `${sy}%`,
-              transform: 'translate(-50%, -50%)',
-            }}
+            style={{ left: pos.x, top: pos.y, transform: 'translate(-50%, -50%)' }}
             onMouseDown={(e) => handleHotspotMouseDown(e, h)}
-            onClick={(e) => {
-              e.stopPropagation()
-              if (!isDraggingHotspot.current) onHotspotClick?.(h)
-            }}
+            onClick={(e) => { e.stopPropagation(); if (!isDraggingHotspot.current) onHotspotClick?.(h) }}
             onMouseEnter={(e) => {
               const rect = containerRef.current!.getBoundingClientRect()
-              setTooltip({
-                x: e.clientX - rect.left,
-                y: e.clientY - rect.top - 30,
-                text: h.title,
-              })
+              setTooltip({ x: e.clientX - rect.left, y: e.clientY - rect.top - 35, text: h.title })
             }}
             onMouseLeave={() => setTooltip(null)}
           >
-            {/* Pulse ring for selected */}
             {isSelected && (
-              <div
-                className="absolute rounded-full animate-ping"
-                style={{
-                  width: size * 2.5,
-                  height: size * 2.5,
-                  top: '50%',
-                  left: '50%',
-                  transform: 'translate(-50%, -50%)',
-                  backgroundColor: color,
-                  opacity: 0.3,
-                }}
-              />
+              <div className="absolute rounded-full animate-pulse-ring" style={{
+                width: size * 2.5, height: size * 2.5, top: '50%', left: '50%',
+                backgroundColor: color, opacity: 0.3,
+              }} />
             )}
-            {/* Pin dot */}
             <div
               className="rounded-full border-2 border-white shadow-lg cursor-pointer transition-transform hover:scale-125"
-              style={{
-                width: size,
-                height: size,
-                backgroundColor: color,
-                boxShadow: `0 0 ${size / 2}px ${color}80`,
-              }}
+              style={{ width: size, height: size, backgroundColor: color, boxShadow: `0 0 ${size / 2}px ${color}80` }}
             />
+          </div>
+        )
+      })}
+
+      {/* Navigation pins */}
+      {navpins.map((n) => {
+        const pos = pinPositions[`nav-${n.id}`]
+        if (!pos || !pos.visible) return null
+
+        return (
+          <div
+            key={n.id}
+            data-navpin
+            className="absolute z-10 cursor-pointer"
+            style={{ left: pos.x, top: pos.y, transform: 'translate(-50%, -50%)' }}
+            onClick={(e) => { e.stopPropagation(); onNavPinClick?.(n) }}
+          >
+            <div className="w-10 h-10 rounded-full flex items-center justify-center text-white text-lg shadow-lg transition-transform hover:scale-110"
+              style={{ background: 'rgba(11,92,122,0.85)', backdropFilter: 'blur(4px)' }}
+            >
+              {n.ico === 'floor' && n.floor_num ? n.floor_num : NAV_ICON_MAP[n.ico] || '→'}
+            </div>
+            {n.label && (
+              <div className="absolute top-full mt-1 left-1/2 -translate-x-1/2 text-xs whitespace-nowrap px-2 py-0.5 rounded"
+                style={{ background: 'rgba(0,0,0,.7)', color: 'white' }}>
+                {n.label}
+              </div>
+            )}
           </div>
         )
       })}
 
       {/* Tooltip */}
       {tooltip && (
-        <div
-          className="absolute z-20 bg-ink/90 text-sand text-xs px-2 py-1 rounded pointer-events-none whitespace-nowrap font-body"
-          style={{ left: tooltip.x, top: tooltip.y, transform: 'translateX(-50%)' }}
-        >
+        <div className="absolute z-20 px-2 py-1 rounded text-xs pointer-events-none whitespace-nowrap"
+          style={{ left: tooltip.x, top: tooltip.y, transform: 'translateX(-50%)', background: 'rgba(0,0,0,.8)', color: 'white' }}>
           {tooltip.text}
         </div>
       )}
 
       {/* Loading */}
       {!loaded && (
-        <div className="absolute inset-0 flex items-center justify-center bg-ink">
-          <div className="text-wave animate-pulse font-body">Carregando panorama...</div>
+        <div className="absolute inset-0 flex items-center justify-center" style={{ background: 'var(--bg)' }}>
+          <div style={{ color: 'var(--wave)' }} className="animate-pulse">Carregando panorama...</div>
         </div>
       )}
 
       {/* Add mode indicator */}
       {addMode && isAdmin && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-wave/90 text-white px-4 py-1.5 rounded-full text-sm font-body z-30">
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-full text-sm text-white"
+          style={{ background: 'rgba(19,152,196,.9)' }}>
           Clique para adicionar hotspot
         </div>
       )}

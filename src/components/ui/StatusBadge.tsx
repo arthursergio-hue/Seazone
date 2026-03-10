@@ -1,27 +1,21 @@
-'use client'
+import { STATUS_COLORS, STATUS_LABELS, type UnitStatus } from '@/lib/types'
 
-import type { HotspotStatus } from '@/lib/types'
-import { STATUS_COLORS, STATUS_LABELS } from '@/lib/types'
-
-interface StatusBadgeProps {
-  status: HotspotStatus
+interface Props {
+  status: UnitStatus
   size?: 'sm' | 'md'
 }
 
-export default function StatusBadge({ status, size = 'sm' }: StatusBadgeProps) {
-  const color = STATUS_COLORS[status]
+export default function StatusBadge({ status, size = 'sm' }: Props) {
+  const color = STATUS_COLORS[status] || STATUS_COLORS.avail
+  const label = STATUS_LABELS[status] || status
+
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full font-body font-medium ${
-        size === 'sm' ? 'text-xs px-2 py-0.5' : 'text-sm px-3 py-1'
-      }`}
-      style={{ backgroundColor: `${color}20`, color }}
+      className={`badge ${size === 'sm' ? 'text-xs px-2 py-0.5' : 'text-sm px-3 py-1'}`}
+      style={{ background: `${color}20`, color }}
     >
-      <span
-        className="rounded-full"
-        style={{ width: size === 'sm' ? 6 : 8, height: size === 'sm' ? 6 : 8, backgroundColor: color }}
-      />
-      {STATUS_LABELS[status]}
+      <span className="w-1.5 h-1.5 rounded-full mr-1.5" style={{ background: color }} />
+      {label}
     </span>
   )
 }

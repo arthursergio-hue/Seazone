@@ -32,13 +32,13 @@ export async function updateSession(request: NextRequest) {
   // Public routes that don't need auth
   if (path.startsWith('/view/') || path === '/login') {
     if (user && path === '/login') {
-      return NextResponse.redirect(new URL('/dashboard', request.url))
+      return NextResponse.redirect(new URL('/', request.url))
     }
     return response
   }
 
   // Protected routes
-  if (!user && (path.startsWith('/dashboard') || path.startsWith('/admin'))) {
+  if (!user && (path.startsWith('/dashboard') || path.startsWith('/admin') || path.startsWith('/project') || path === '/')) {
     return NextResponse.redirect(new URL('/login', request.url))
   }
 

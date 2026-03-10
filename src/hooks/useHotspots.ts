@@ -10,11 +10,7 @@ export function useHotspots(imageId: string | null, projectId: string) {
   const supabase = createClient()
 
   const fetchHotspots = useCallback(async () => {
-    if (!imageId) {
-      setHotspots([])
-      setLoading(false)
-      return
-    }
+    if (!imageId) { setHotspots([]); setLoading(false); return }
     setLoading(true)
     const { data } = await supabase
       .from('hotspots')
@@ -25,45 +21,20 @@ export function useHotspots(imageId: string | null, projectId: string) {
     setLoading(false)
   }, [imageId, supabase])
 
-  useEffect(() => {
-    fetchHotspots()
-  }, [fetchHotspots])
+  useEffect(() => { fetchHotspots() }, [fetchHotspots])
 
-  // Realtime subscription
   useEffect(() => {
     if (!imageId) return
-
     const channel = supabase
       .channel(`hotspots-${imageId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'hotspots',
-          filter: `image_id=eq.${imageId}`,
-        },
-        () => {
-          fetchHotspots()
-        }
-      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hotspots', filter: `image_id=eq.${imageId}` }, () => fetchHotspots())
       .subscribe()
-
-    return () => {
-      supabase.removeChannel(channel)
-    }
+    return () => { supabase.removeChannel(channel) }
   }, [imageId, supabase, fetchHotspots])
 
-  const createHotspot = async (hotspot: Omit<Hotspot, 'id' | 'created_at' | 'updated_at'>) => {
-    const { data, error } = await supabase
-      .from('hotspots')
-      .insert(hotspot)
-      .select()
-      .single()
-
-    if (!error && data) {
-      setHotspots((prev) => [...prev, data])
-    }
+  const createHotspot = async (hotspot: Partial<Hotspot>) => {
+    const { data, error } = await supabase.from('hotspots').insert(hotspot).select().single()
+    if (!error && data) setHotspots((prev) => [...prev, data])
     return data
   }
 
@@ -74,18 +45,13 @@ export function useHotspots(imageId: string | null, projectId: string) {
       .eq('id', id)
       .select()
       .single()
-
-    if (!error && data) {
-      setHotspots((prev) => prev.map((h) => (h.id === id ? data : h)))
-    }
+    if (!error && data) setHotspots((prev) => prev.map((h) => (h.id === id ? data : h)))
     return data
   }
 
   const deleteHotspot = async (id: string) => {
     const { error } = await supabase.from('hotspots').delete().eq('id', id)
-    if (!error) {
-      setHotspots((prev) => prev.filter((h) => h.id !== id))
-    }
+    if (!error) setHotspots((prev) => prev.filter((h) => h.id !== id))
     return !error
   }
 
